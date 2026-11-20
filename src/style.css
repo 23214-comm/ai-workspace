@@ -1,0 +1,21 @@
+/* 全局基础样式：只做重置，页面自己的样式写在组件里 */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  color: #1f2329;
+  background: #fff;
+  -webkit-font-smoothing: antialiased;
+}
