@@ -24,7 +24,8 @@
       <footer class="composer">
         <textarea v-model="input" class="composer-input" rows="2"
           placeholder="输入内容，Enter 发送（Shift + Enter 换行）"></textarea>
-        <button class="composer-send" @click="send">发送</button>
+        <button v-if="!isGenerating" class="composer-send" @click="send">发送</button>
+        <button v-else class="composer-send" @click="stop">取消</button>
       </footer>
     </main>
   </div>
@@ -32,61 +33,170 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-// 用户输入
+
+// ============ 1. 状态 ============
+
+// 输入框里的内容，v-model 双向绑定到 textarea
 const input = ref<string>('')
 
-// 每个消息的对象类型
+// 是否正在生成，控制按钮状态
+const isGenerating = ref<boolean>(false)
+
+// 当前请求的控制器。每次发新请求都要重新 new，不能复用
+let controller: AbortController | null = null
+
+// 一条消息长什么样
 interface Message {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  status: 'streaming' | 'done'
+  id: string                                  // 唯一标识，给 v-for 的 :key 用，避免复用错 DOM
+  role: 'user' | 'assistant'                  // 谁说的，决定气泡靠左还是靠右
+  content: string                             // 文字内容，流式时会被一段一段追加
+  status: 'streaming' | 'done'                // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
 }
 
-// 存储所有消息的数组
+// 所有消息，页面上 v-for 渲染的就是它
+// 注意：这里必须用 ref 包起来，直接改数组元素页面才会更新
 const messages = ref<Message[]>([])
 
-// 发送按钮的点击事件
+// ============ 2. 发送：先把自己说的话上屏 ============
+
 const send = async () => {
-  const text = input.value.trim()
-  // 检查输入是否为空
-  if (text === '') {
-    return
-  }
-  // 数组里添加用户消息
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: text,
-    status: 'done'
-  })
-  // 清空输入框
-  input.value = ''
-
-  // 发送POST请求
-  // 这里的await 是等到响应头到达（知道状态码了，内容还没有）
-  const resp = await fetch('/api/chat', {
-    method: 'POST',
-    body: JSON.stringify({
-      messages: messages.value
-    }),
-    headers: {
-      'Content-Type': 'application/json'
+  try {
+    // trim 去掉首尾空白，防止只发一堆空格
+    const text = input.value.trim()
+    if (text === '') {
+      return                                    // 空消息直接退出，不发请求
     }
-  })
 
-  // 状态码不在 2xx 就手动抛错
-  if (!resp.ok) {
-    throw new Error('网络请求失败')
+    // 先 push 用户消息，再发请求
+    // 原因：① 用户点完立刻看到自己的话，不用等网络；② 模型是无状态的，请求里要带完整上下文，包括这一条
+    messages.value.push({
+      id: crypto.randomUUID(),                  // 浏览器内置的 UUID 生成器，保证 id 不重复
+      role: 'user',
+      content: text,
+      status: 'done'
+    })
+
+    // 清空输入框，让用户可以继续打字
+    input.value = ''
+
+    // ============ 3. 发请求 ============
+    // 每次发送都换一个新控制器，不能复用
+    controller = new AbortController()
+
+    // 进入生成状态：模板里按钮会变成「停止」
+    isGenerating.value = true
+
+    // 第一个 await：等到「响应头」到达（status、headers 有了，body 还没开始读）
+    // body 里传的是整个 messages，不是 input.value —— 因为模型不记事，每次都得把历史全带上
+    // JSON.stringify 是必须的：body 只能是字符串或二进制，不能直接塞 JS 对象
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      signal: controller.signal,            // 把中断信号挂到这次请求上
+      body: JSON.stringify({
+        messages: messages.value
+      }),
+      headers: {
+        'Content-Type': 'application/json'      // 告诉后端「我发的是 JSON」
+      }
+    })
+
+    // fetch 只在断网/跨域这类网络层错误时 reject，4xx、5xx 都会正常返回
+    // 所以必须自己看 resp.ok（浏览器按 2xx 算出来的只读属性）
+    if (!resp.ok) {
+      throw new Error('网络请求失败')
+    }
+
+    // ============ 4. 先占一个空气泡 ============
+
+    // 先 push 一条空的助手消息，后面收到一个字就往里塞一个字
+    // 如果等全部收完再 push，用户会盯着空白等好几秒，然后一次性看到全部——那就退化成第 2 块的一次性返回了
+    messages.value.push({
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      status: 'streaming'
+    })
+
+    // 记住这条助手消息的位置
+    // 后面必须用 messages.value[idx] 改它，不能先存成变量再改 —— ref 数组里的元素要经过 .value 代理才响应式
+    const idx = messages.value.length - 1
+
+    // ============ 5. 读流 ============
+
+    // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
+    // 返回的 reader 是逐块读取器，每次 read() 给你网络刚到的那一块
+    const reader = resp.body!.getReader()
+
+    // 网络传的是字节，decode 把字节翻译成字符串
+    const decoder = new TextDecoder()
+
+    // 缓冲区：存放「还没凑成完整一条消息」的残渣
+    // 必须是 let —— 它在循环里被反复重新赋值
+    let buffer = ''
+
+    while (true) {
+      // read() 返回 Promise，解构出 done 和 value
+      // value 是这一块的二进制（Uint8Array），done 为 true 表示服务端已经关闭连接
+      const { done, value } = await reader.read()
+
+      // done 是「连接层」结束，不是「协议层」结束。异常断开时不会有 data: [DONE]，只有 done
+      if (done) break
+
+      // 字节转文字
+      // stream: true 表示「后面还有」，遇到末尾被切成半个的 UTF-8 汉字就先扣着不翻译，
+      // 等下一块拼完整再翻。不加的话会翻出乱码 �
+      buffer += decoder.decode(value, { stream: true })
+
+      // 协议规定每条消息以空行 \n\n 结尾，所以用 \n\n 切
+      // 用 const：这是本轮循环新算出来的值，声明一次就够
+      const parts = buffer.split('\n\n')
+
+      // 最后一段是「最后一个 \n\n 之后的内容」，可能是空串，也可能是半条残消息
+      // pop() 把它从数组里取走，留到下一轮和新的数据拼在一起 —— 这就是处理半包
+      buffer = parts.pop()!
+
+      // 剩下的 parts 都是完整的消息，逐条解析
+      for (const part of parts) {
+        // 切出来的片段可能带换行或空格，先 trim 干净
+        const line = part.trim()
+
+        // 防御性跳过：SSE 里可能存在心跳注释行（以 : 开头）或空行，不是我们要的数据
+        if (!line.startsWith('data:')) continue
+
+        // "data:" 占 5 个字符，切掉前缀，剩下的才是 JSON 字符串
+        const payload = line.slice(5).trim()
+
+        // [DONE] 是协议约定的结束标记，它不是 JSON
+        // 必须 return，否则会继续往下走 JSON.parse('[DONE]') 直接抛 SyntaxError
+        if (payload === '[DONE]') {
+          messages.value[idx].status = 'done'    // 只改状态，内容不再追加
+          return
+        }
+
+        // 先解析成对象（字符串 → 对象），才能解构
+        // 不能写 const { delta } = payload，因为 payload 是字符串，字符串上没有 delta 属性，会得到 undefined
+        const { delta } = JSON.parse(payload)
+
+        // 只有通过 messages.value[idx] 这一层代理改，Vue 才能察觉到变化并重新渲染
+        messages.value[idx].content += delta
+      }
+    }
+    // 循环走完但还没到 [DONE] （done 为 true）：把 decoder 里剩下的半个字符冲出来，防止末尾丢字
+    messages.value[idx].content += decoder.decode()
+    messages.value[idx].status = 'done'
+  } catch (error) {
+    if ((error as Error).name !== 'AbortError') {
+      console.error('请求失败:', error)
+    }
+  } finally {
+    // 不管正常收完、return、还是被中断，都会执行到这里
+    isGenerating.value = false
   }
+}
 
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role: 'assistant',
-    content: '',
-    status: 'streaming'
-  })
-
+// 取消按钮的回调
+const stop = () => {
+  controller?.abort()
 }
 </script>
 
