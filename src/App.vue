@@ -17,9 +17,14 @@
     <main class="chat">
       <header class="chat-header">对话模式</header>
 
-      <div class="messages">
-        <div v-for="item in messages" class="message" :class="item.role" :key="item.id">{{ item.content }}</div>
+      <div class="messages" ref="messagesEl">
+        <div v-for="item in messages" class="message" :class="item.role" :key="item.id">{{ item.content }}
+          <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
+          <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
+        </div>
       </div>
+
+      <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
 
       <footer class="composer">
         <textarea v-model="input" class="composer-input" rows="2"
@@ -32,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, nextTick } from 'vue'
 
 // ============ 1. 状态 ============
 
@@ -50,16 +55,28 @@ interface Message {
   id: string                                  // 唯一标识，给 v-for 的 :key 用，避免复用错 DOM
   role: 'user' | 'assistant'                  // 谁说的，决定气泡靠左还是靠右
   content: string                             // 文字内容，流式时会被一段一段追加
-  status: 'streaming' | 'done'                // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
+  status: 'streaming' | 'done' | 'stopped' | 'error'     // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
 }
 
 // 所有消息，页面上 v-for 渲染的就是它
 // 注意：这里必须用 ref 包起来，直接改数组元素页面才会更新
 const messages = ref<Message[]>([])
 
+// 全局错误提示。不进 messages 数组，否则下次请求会把它当历史发给模型
+const errorMsg = ref('')
+
+// 消息容器，用于滚动到底部
+const messagesEl = ref<HTMLDivElement | null>()
+
 // ============ 2. 发送：先把自己说的话上屏 ============
 
 const send = async () => {
+  // 每次发送前清掉上一次的错误
+  errorMsg.value = ''
+
+  // -1 表示空气泡还没创建。fetch 阶段就失败时，没有东西可标记
+  let idx = -1
+
   try {
     // trim 去掉首尾空白，防止只发一堆空格
     const text = input.value.trim()
@@ -106,6 +123,7 @@ const send = async () => {
       throw new Error('网络请求失败')
     }
 
+
     // ============ 4. 先占一个空气泡 ============
 
     // 先 push 一条空的助手消息，后面收到一个字就往里塞一个字
@@ -118,9 +136,7 @@ const send = async () => {
     })
 
     // 记住这条助手消息的位置
-    // 后面必须用 messages.value[idx] 改它，不能先存成变量再改 —— ref 数组里的元素要经过 .value 代理才响应式
-    const idx = messages.value.length - 1
-
+    idx = messages.value.length - 1
     // ============ 5. 读流 ============
 
     // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
@@ -179,14 +195,29 @@ const send = async () => {
 
         // 只有通过 messages.value[idx] 这一层代理改，Vue 才能察觉到变化并重新渲染
         messages.value[idx].content += delta
+
+        await nextTick()
+        // 每追加一段文字后，都滚动到底部
+        scrollToBottom()
       }
     }
-    // 循环走完但还没到 [DONE] （done 为 true）：把 decoder 里剩下的半个字符冲出来，防止末尾丢字
+    // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
     messages.value[idx].content += decoder.decode()
-    messages.value[idx].status = 'done'
+    messages.value[idx].status = 'error'
   } catch (error) {
-    if ((error as Error).name !== 'AbortError') {
+    if ((error as Error).name === 'AbortError') {
+      // 用户主动点的停止
+      if (idx >= 0) {
+        messages.value[idx].status = 'stopped'
+      }
+    } else {
       console.error('请求失败:', error)
+      if (idx >= 0) {
+        messages.value[idx].status = 'error'
+      } else {
+        // 请求根本没成功，没有空气泡可挂，只能全局提示
+        errorMsg.value = '请求失败，请检查后端服务是否启动'
+      }
     }
   } finally {
     // 不管正常收完、return、还是被中断，都会执行到这里
@@ -196,7 +227,14 @@ const send = async () => {
 
 // 取消按钮的回调
 const stop = () => {
-  controller?.abort()
+  controller?.abort()    //抛出 AbortError 异常，触发 catch 里的 catch
+}
+
+// 滚动函数--->滚到底部。每追加一段文字后调用
+const scrollToBottom = () => {
+  if (messagesEl.value) {
+    messagesEl.value.scrollTop = messagesEl.value.scrollHeight
+  }
 }
 </script>
 
@@ -353,5 +391,25 @@ const stop = () => {
 
 .composer-send:hover {
   background: #1747b8;
+}
+
+/* 消息底部的状态提示 */
+.msg-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #8f959e;
+}
+
+.msg-hint.is-error {
+  color: #e34d59;
+}
+
+.error-tip {
+  margin: 0 24px 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fdecee;
+  color: #d54941;
+  font-size: 13px;
 }
 </style>
