@@ -66,7 +66,7 @@ const messages = ref<Message[]>([])
 const errorMsg = ref('')
 
 // 消息容器，用于滚动到底部
-const messagesEl = ref<HTMLDivElement | null>()
+const messagesEl = ref<HTMLDivElement | null>(null)
 
 // ============ 2. 发送：先把自己说的话上屏 ============
 
@@ -198,7 +198,7 @@ const send = async () => {
 
         await nextTick()
         // 每追加一段文字后，都滚动到底部
-        scrollToBottom()
+        autoScroll()
       }
     }
     // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
@@ -230,10 +230,16 @@ const stop = () => {
   controller?.abort()    //抛出 AbortError 异常，触发 catch 里的 catch
 }
 
-// 滚动函数--->滚到底部。每追加一段文字后调用
-const scrollToBottom = () => {
-  if (messagesEl.value) {
-    messagesEl.value.scrollTop = messagesEl.value.scrollHeight
+
+// 只在用户本来就在底部附近时才自动滚；他往上翻看历史时不打扰
+const autoScroll = () => {
+  const el = messagesEl.value
+  if (!el) return
+
+  // 距离底部小于 60px 就算「在底部」
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  if (nearBottom) {
+    el.scrollTop = el.scrollHeight
   }
 }
 </script>
