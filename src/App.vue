@@ -4,12 +4,13 @@
     <aside class="sidebar">
       <div class="sidebar-header">
         <span class="logo">Resume Copilot</span>
-        <button class="new-chat">＋ 新建</button>
+        <button class="new-chat" @click="addSession">＋ 新建</button>
       </div>
 
       <ul class="session-list">
-        <li class="session-item active">示例会话</li>
-        <li class="session-item">另一个会话</li>
+        <li @click="switchSession(item.id)" v-for="item in sessions" :key="item.id" class="session-item"
+          :class="{ 'active': item.id === currentId }">{{
+            item.title }}</li>
       </ul>
     </aside>
 
@@ -37,7 +38,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick } from 'vue'
+import { ref, nextTick, computed } from 'vue'
+//  ============ 0. 接口 ============
+// 一条消息长什么样
+interface Message {
+  id: string                                  // 唯一标识，给 v-for 的 :key 用，避免复用错 DOM
+  role: 'user' | 'assistant'                  // 谁说的，决定气泡靠左还是靠右
+  content: string                             // 文字内容，流式时会被一段一段追加
+  status: 'streaming' | 'done' | 'stopped' | 'error'     // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
+}
+
+// 一个会话长什么样
+interface Session {
+  id: string
+  title: string           // 左侧列表显示的文字
+  messages: Message[]
+  updatedAt: number       // 最后更新时间，用来排序
+}
 
 // ============ 1. 状态 ============
 
@@ -50,17 +67,23 @@ const isGenerating = ref<boolean>(false)
 // 当前请求的控制器。每次发新请求都要重新 new，不能复用
 let controller: AbortController | null = null
 
-// 一条消息长什么样
-interface Message {
-  id: string                                  // 唯一标识，给 v-for 的 :key 用，避免复用错 DOM
-  role: 'user' | 'assistant'                  // 谁说的，决定气泡靠左还是靠右
-  content: string                             // 文字内容，流式时会被一段一段追加
-  status: 'streaming' | 'done' | 'stopped' | 'error'     // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
-}
+// 所有会话
+const sessions = ref<Session[]>([])
 
-// 所有消息，页面上 v-for 渲染的就是它
-// 注意：这里必须用 ref 包起来，直接改数组元素页面才会更新
-const messages = ref<Message[]>([])
+// 当前打开的会话 id
+const currentId = ref('')
+
+// 当前会话
+const currentSession = computed(() => sessions.value.find((item) => item.id === currentId.value))
+
+// 当前会话的全部消息。send 里的 messages.value.push 改的就是 sessions 里那个数组
+const messages = computed(() => {
+  const s = currentSession.value
+  return s ? s.messages : []
+})
+
+// 会话本地存储的键名
+const STORAGE_KEY = 'resume-copilot-sessions'
 
 // 全局错误提示。不进 messages 数组，否则下次请求会把它当历史发给模型
 const errorMsg = ref('')
@@ -68,14 +91,47 @@ const errorMsg = ref('')
 // 消息容器，用于滚动到底部
 const messagesEl = ref<HTMLDivElement | null>(null)
 
-// ============ 2. 发送：先把自己说的话上屏 ============
+// 只新建一个空会话，不放进列表
+const makeSession = (): Session => ({
+  id: crypto.randomUUID(),
+  title: '新会话',
+  messages: [],
+  updatedAt: Date.now()
+})
 
+// 初始化会话列表：有存档就用存档，没有就建一个空会话
+const initSessions = () => {
+  const raw = localStorage.getItem(STORAGE_KEY)
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as { sessions: Session[]; currentId: string }
+      if (saved.sessions && saved.sessions.length > 0) {
+        sessions.value = saved.sessions
+        currentId.value = saved.currentId
+        return                     // 恢复成功就结束
+      }
+    } catch {
+    }
+  }
+  // 本地存储是空的，新建一个空会话
+  const s = makeSession()
+  sessions.value = [s]
+  currentId.value = s.id
+}
+
+initSessions()
+
+// 发送按钮的点击事件
 const send = async () => {
   // 每次发送前清掉上一次的错误
   errorMsg.value = ''
 
   // -1 表示空气泡还没创建。fetch 阶段就失败时，没有东西可标记
   let idx = -1
+
+  // 本次请求锁定的目标数组和会话，切换会话不影响它们
+  let target: Message[] = []
+  let session: Session | undefined
 
   try {
     // trim 去掉首尾空白，防止只发一堆空格
@@ -84,19 +140,25 @@ const send = async () => {
       return                                    // 空消息直接退出，不发请求
     }
 
+    target = messages.value
+    session = currentSession.value
+
     // 先 push 用户消息，再发请求
     // 原因：① 用户点完立刻看到自己的话，不用等网络；② 模型是无状态的，请求里要带完整上下文，包括这一条
-    messages.value.push({
+    target.push({
       id: crypto.randomUUID(),                  // 浏览器内置的 UUID 生成器，保证 id 不重复
       role: 'user',
       content: text,
       status: 'done'
     })
 
+    // 第一次说话时，用这句话给会话起个名字
+    if (session && session.title === '新会话') {
+      session.title = text
+    }
     // 清空输入框，让用户可以继续打字
     input.value = ''
 
-    // ============ 3. 发请求 ============
     // 每次发送都换一个新控制器，不能复用
     controller = new AbortController()
 
@@ -104,13 +166,13 @@ const send = async () => {
     isGenerating.value = true
 
     // 第一个 await：等到「响应头」到达（status、headers 有了，body 还没开始读）
-    // body 里传的是整个 messages，不是 input.value —— 因为模型不记事，每次都得把历史全带上
+    // body 里传的是整个 target，不是 input —— 因为模型不记事，每次都得把历史全带上
     // JSON.stringify 是必须的：body 只能是字符串或二进制，不能直接塞 JS 对象
     const resp = await fetch('/api/chat', {
       method: 'POST',
       signal: controller.signal,            // 把中断信号挂到这次请求上
       body: JSON.stringify({
-        messages: messages.value
+        messages: target
       }),
       headers: {
         'Content-Type': 'application/json'      // 告诉后端「我发的是 JSON」
@@ -123,12 +185,9 @@ const send = async () => {
       throw new Error('网络请求失败')
     }
 
-
-    // ============ 4. 先占一个空气泡 ============
-
     // 先 push 一条空的助手消息，后面收到一个字就往里塞一个字
     // 如果等全部收完再 push，用户会盯着空白等好几秒，然后一次性看到全部——那就退化成第 2 块的一次性返回了
-    messages.value.push({
+    target.push({
       id: crypto.randomUUID(),
       role: 'assistant',
       content: '',
@@ -136,8 +195,7 @@ const send = async () => {
     })
 
     // 记住这条助手消息的位置
-    idx = messages.value.length - 1
-    // ============ 5. 读流 ============
+    idx = target.length - 1
 
     // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
     // 返回的 reader 是逐块读取器，每次 read() 给你网络刚到的那一块
@@ -185,7 +243,7 @@ const send = async () => {
         // [DONE] 是协议约定的结束标记，它不是 JSON
         // 必须 return，否则会继续往下走 JSON.parse('[DONE]') 直接抛 SyntaxError
         if (payload === '[DONE]') {
-          messages.value[idx].status = 'done'    // 只改状态，内容不再追加
+          target[idx].status = 'done'    // 只改状态，内容不再追加
           return
         }
 
@@ -193,8 +251,8 @@ const send = async () => {
         // 不能写 const { delta } = payload，因为 payload 是字符串，字符串上没有 delta 属性，会得到 undefined
         const { delta } = JSON.parse(payload)
 
-        // 只有通过 messages.value[idx] 这一层代理改，Vue 才能察觉到变化并重新渲染
-        messages.value[idx].content += delta
+        // 只有通过 target[idx] 这一层代理改，Vue 才能察觉到变化并重新渲染
+        target[idx].content += delta
 
         await nextTick()
         // 每追加一段文字后，都滚动到底部
@@ -202,18 +260,20 @@ const send = async () => {
       }
     }
     // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
-    messages.value[idx].content += decoder.decode()
-    messages.value[idx].status = 'error'
+    target[idx].content += decoder.decode()
+    target[idx].status = 'error'
   } catch (error) {
+    // 用户主动点的停止
     if ((error as Error).name === 'AbortError') {
-      // 用户主动点的停止
+      // 回答还没生成完就被停掉
       if (idx >= 0) {
-        messages.value[idx].status = 'stopped'
+        target[idx].status = 'stopped'
       }
     } else {
-      console.error('请求失败:', error)
+      console.error(error)
+      // 请求成功、读流/解析阶段出错
       if (idx >= 0) {
-        messages.value[idx].status = 'error'
+        target[idx].status = 'error'
       } else {
         // 请求根本没成功，没有空气泡可挂，只能全局提示
         errorMsg.value = '请求失败，请检查后端服务是否启动'
@@ -222,6 +282,11 @@ const send = async () => {
   } finally {
     // 不管正常收完、return、还是被中断，都会执行到这里
     isGenerating.value = false
+
+    if (session) {
+      session.updatedAt = Date.now()
+      save()
+    }
   }
 }
 
@@ -241,6 +306,31 @@ const autoScroll = () => {
   if (nearBottom) {
     el.scrollTop = el.scrollHeight
   }
+}
+
+// 保存到本地存储
+const save = () => {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    sessions: sessions.value,
+    currentId: currentId.value
+  }))
+}
+
+// 新建会话：造 → 放最前(unshift) → 切过去 → 存盘
+const addSession = () => {
+  const s = makeSession()
+  sessions.value.unshift(s)
+  currentId.value = s.id
+  save()
+  errorMsg.value = ''
+}
+
+
+const switchSession = (id: string) => {
+  if (id === currentId.value) return
+  currentId.value = id
+  errorMsg.value = ''
+  save()
 }
 </script>
 
