@@ -3,14 +3,16 @@
     <!-- 左侧：会话列表 -->
     <aside class="sidebar">
       <div class="sidebar-header">
-        <span class="logo">Resume Copilot</span>
+        <span class="logo">AI 对话工作台</span>
         <button class="new-chat" @click="addSession">＋ 新建</button>
       </div>
 
       <ul class="session-list">
-        <li @click="switchSession(item.id)" v-for="item in sessions" :key="item.id" class="session-item"
-          :class="{ 'active': item.id === currentId }">{{
-            item.title }}</li>
+        <li v-for="item in sessions" :key="item.id" class="session-item" :class="{ active: item.id === currentId }"
+          @click="switchSession(item.id)">
+          <span class="session-title">{{ item.title }}</span>
+          <button class="session-del" @click.stop="removeSession(item.id)">×</button>
+        </li>
       </ul>
     </aside>
 
@@ -83,7 +85,7 @@ const messages = computed(() => {
 })
 
 // 会话本地存储的键名
-const STORAGE_KEY = 'resume-copilot-sessions'
+const STORAGE_KEY = 'ai-chat-workbench-sessions'
 
 // 全局错误提示。不进 messages 数组，否则下次请求会把它当历史发给模型
 const errorMsg = ref('')
@@ -325,13 +327,34 @@ const addSession = () => {
   errorMsg.value = ''
 }
 
-
+// 切换会话：更新 currentId → 存盘
 const switchSession = (id: string) => {
   if (id === currentId.value) return
   currentId.value = id
   errorMsg.value = ''
   save()
 }
+
+
+// 删除会话
+const removeSession = (id: string) => {
+  // 生成中先停掉，避免继续往即将删除的会话里写
+  if (isGenerating.value) stop()
+
+  const index = sessions.value.findIndex(item => item.id === id)
+  if (index === -1) return
+  sessions.value.splice(index, 1)
+  if (id === currentId.value) {
+    if (sessions.value.length > 0) {
+      currentId.value = sessions.value[0].id
+    } else {
+      addSession()
+    }
+  }
+
+  errorMsg.value = ''
+  save()
+}    
 </script>
 
 
@@ -393,12 +416,12 @@ const switchSession = (id: string) => {
 }
 
 .session-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .session-item:hover {
@@ -507,5 +530,45 @@ const switchSession = (id: string) => {
   background: #fdecee;
   color: #d54941;
   font-size: 13px;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-del {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #8f959e;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.session-item:hover .session-del {
+  opacity: 1;
+}
+
+.session-del:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #d54941;
+}
+
+/* 触摸设备没有 hover，直接常显 */
+@media (hover: none) {
+  .session-del {
+    opacity: 1;
+  }
 }
 </style>
