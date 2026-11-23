@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "server": "node server/index.js",
+    "server": "node --env-file=.env server/index.js",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview"
   },

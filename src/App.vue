@@ -30,8 +30,8 @@
       <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
 
       <footer class="composer">
-        <textarea v-model="input" class="composer-input" rows="2"
-          placeholder="输入内容，Enter 发送（Shift + Enter 换行）"></textarea>
+        <textarea v-model="input" class="composer-input" rows="2" placeholder="输入内容，Enter 发送（Shift + Enter 换行）"
+          @keydown.enter="onEnter"></textarea>
         <button v-if="!isGenerating" class="composer-send" @click="send">发送</button>
         <button v-else class="composer-send" @click="stop">取消</button>
       </footer>
@@ -55,7 +55,7 @@ interface Session {
   id: string
   title: string           // 左侧列表显示的文字
   messages: Message[]
-  updatedAt: number       // 最后更新时间，用来排序
+  updatedAt: number       // 最后更新时间
 }
 
 // ============ 1. 状态 ============
@@ -68,6 +68,8 @@ const isGenerating = ref<boolean>(false)
 
 // 当前请求的控制器。每次发新请求都要重新 new，不能复用
 let controller: AbortController | null = null
+
+let generatingSessionId: string | null = null
 
 // 所有会话
 const sessions = ref<Session[]>([])
@@ -93,9 +95,14 @@ const errorMsg = ref('')
 // 消息容器，用于滚动到底部
 const messagesEl = ref<HTMLDivElement | null>(null)
 
+// randomUUID 只在安全上下文（https / localhost）可用，局域网 http 访问时兜底
+const uid = () =>
+  globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`
+
+
 // 只新建一个空会话，不放进列表
 const makeSession = (): Session => ({
-  id: crypto.randomUUID(),
+  id: uid(),
   title: '新会话',
   messages: [],
   updatedAt: Date.now()
@@ -109,7 +116,17 @@ const initSessions = () => {
       const saved = JSON.parse(raw) as { sessions: Session[]; currentId: string }
       if (saved.sessions && saved.sessions.length > 0) {
         sessions.value = saved.sessions
-        currentId.value = saved.currentId
+
+        // 刷新前没跑完的流，重新加载后不可能还在生成
+        saved.sessions.forEach((s) => {
+          s.messages.forEach((m) => {
+            if (m.status === 'streaming') m.status = 'stopped'
+          })
+        })
+
+        // currentId 是外部数据里的引用，可能指向已经不存在的会话
+        const exists = saved.sessions.some((s) => s.id === saved.currentId)
+        currentId.value = exists ? saved.currentId : saved.sessions[0].id
         return                     // 恢复成功就结束
       }
     } catch {
@@ -125,6 +142,9 @@ initSessions()
 
 // 发送按钮的点击事件
 const send = async () => {
+  // 生成中不允许再发。Enter 是按钮之外的新入口，只能在这里拦
+  if (isGenerating.value) return
+
   // 每次发送前清掉上一次的错误
   errorMsg.value = ''
 
@@ -144,11 +164,13 @@ const send = async () => {
 
     target = messages.value
     session = currentSession.value
+    // 记下这次生成属于哪个会话
+    generatingSessionId = session?.id ?? null
 
     // 先 push 用户消息，再发请求
     // 原因：① 用户点完立刻看到自己的话，不用等网络；② 模型是无状态的，请求里要带完整上下文，包括这一条
     target.push({
-      id: crypto.randomUUID(),                  // 浏览器内置的 UUID 生成器，保证 id 不重复
+      id: uid(),                  // 浏览器内置的 UUID 生成器，保证 id 不重复
       role: 'user',
       content: text,
       status: 'done'
@@ -190,7 +212,7 @@ const send = async () => {
     // 先 push 一条空的助手消息，后面收到一个字就往里塞一个字
     // 如果等全部收完再 push，用户会盯着空白等好几秒，然后一次性看到全部——那就退化成第 2 块的一次性返回了
     target.push({
-      id: crypto.randomUUID(),
+      id: uid(),
       role: 'assistant',
       content: '',
       status: 'streaming'
@@ -284,7 +306,7 @@ const send = async () => {
   } finally {
     // 不管正常收完、return、还是被中断，都会执行到这里
     isGenerating.value = false
-
+    generatingSessionId = null
     if (session) {
       session.updatedAt = Date.now()
       save()
@@ -297,6 +319,22 @@ const stop = () => {
   controller?.abort()    //抛出 AbortError 异常，触发 catch 里的 catch
 }
 
+// 刷新/关闭页面时浏览器会单方面掐断流，抛出的不是 AbortError。
+// 主动 abort 一下，让它走「用户取消」那条路，存盘就是 stopped 而不是 error
+window.addEventListener('beforeunload', () => {
+  controller?.abort()
+})
+
+// Enter 发送，Shift + Enter 换行
+const onEnter = (e: KeyboardEvent) => {
+  // 中文输入法还在选词，这个 Enter 是确认候选词，不是发送
+  if (e.isComposing) return
+  // Shift + Enter 交给浏览器默认行为：换行
+  if (e.shiftKey) return
+  // 到这里才是真的要发，先干掉默认的换行
+  e.preventDefault()
+  send()
+}
 
 // 只在用户本来就在底部附近时才自动滚；他往上翻看历史时不打扰
 const autoScroll = () => {
@@ -338,8 +376,8 @@ const switchSession = (id: string) => {
 
 // 删除会话
 const removeSession = (id: string) => {
-  // 生成中先停掉，避免继续往即将删除的会话里写
-  if (isGenerating.value) stop()
+  // 只有删的正好是正在生成的那个会话，才需要停
+  if (id === generatingSessionId) stop()
 
   const index = sessions.value.findIndex(item => item.id === id)
   if (index === -1) return
