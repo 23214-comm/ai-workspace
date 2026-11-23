@@ -22,6 +22,7 @@
 
       <div class="messages" ref="messagesEl">
         <div v-for="item in messages" class="message" :class="item.role" :key="item.id">{{ item.content }}
+          <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
           <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
           <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
         </div>
@@ -183,6 +184,9 @@ const send = async () => {
     // 清空输入框，让用户可以继续打字
     input.value = ''
 
+    // 消息入列后强制回到底部，否则新增的高度会把 autoScroll 的「在底部」判定撑破
+    scrollToBottom()
+
     // 每次发送都换一个新控制器，不能复用
     controller = new AbortController()
 
@@ -220,6 +224,9 @@ const send = async () => {
 
     // 记住这条助手消息的位置
     idx = target.length - 1
+
+    // 空气泡出现也是新内容，跟着滚一下，等首字时它不会挂在屏幕外
+    scrollToBottom()
 
     // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
     // 返回的 reader 是逐块读取器，每次 read() 给你网络刚到的那一块
@@ -348,6 +355,13 @@ const autoScroll = () => {
   }
 }
 
+// 强制滚到底：用户刚发消息时用，不管他之前滚到哪
+const scrollToBottom = async () => {
+  await nextTick()
+  const el = messagesEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
 // 保存到本地存储
 const save = () => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -371,6 +385,9 @@ const switchSession = (id: string) => {
   currentId.value = id
   errorMsg.value = ''
   save()
+
+  // 切过去后直接看到这个会话的最新消息，而不是停在中间
+  scrollToBottom()
 }
 
 

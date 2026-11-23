@@ -1,41 +1,103 @@
-// Mock 服务：把回复拆成一小段一小段推送（SSE），前端才能边收边显示
-// 只用 Node 内置模块，不需要装任何依赖
+// 真实模型服务：把智谱的流式响应转成前端约定的 { delta } 格式
 import { createServer } from 'node:http'
 
 const PORT = process.env.PORT || 3001
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const API_KEY = process.env.ZHIPU_API_KEY
+const API_URL = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
+const MODEL = 'glm-4-flash'
 
 const server = createServer((req, res) => {
   if (req.method === 'POST' && req.url === '/api/chat') {
     let body = ''
 
-    // 请求体是一段一段传过来的，先拼起来
     req.on('data', (chunk) => {
       body += chunk
     })
 
     req.on('end', async () => {
       const { messages } = JSON.parse(body || '{}')
-      const last = messages?.at(-1)?.content ?? ''
-      const reply = `（Mock 回复）你刚才说的是：${last}。这条是一段一段推给你的，注意看字是怎么一个个出现的。`
 
-      // 关键：告诉浏览器这是事件流，而且不要缓存
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
+      // 只把 role / content 发给模型，前端自带的 id、status 去掉
+      const payload = messages.map(({ role, content }) => ({ role, content }))
+
+      // 用户点取消或刷新时，浏览器会断开，及时停掉上游，别白烧 token
+      const controller = new AbortController()
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort()
       })
 
-      // 一个字一个字往外写，每个事件以两个换行结束
-      for (const ch of reply) {
-        res.write(`data: ${JSON.stringify({ delta: ch })}\n\n`)
-        await sleep(30)
-      }
+      try {
+        const upstream = await fetch(API_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ model: MODEL, messages: payload, stream: true }),
+          signal: controller.signal,
+        })
 
-      // 收尾标记，前端看到它就停止等待
-      res.write('data: [DONE]\n\n')
-      res.end()
+        // 上游失败：还没写头，可以正常返回 500，前端会识别成请求失败
+        if (!upstream.ok) {
+          const text = await upstream.text()
+          console.error('上游返回错误', upstream.status, text)
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: '模型调用失败' }))
+          return
+        }
+
+        // 上游通了，才告诉浏览器这是事件流
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        })
+
+        const decoder = new TextDecoder()
+        let buffer = ''
+
+        for await (const chunk of upstream.body) {
+          buffer += decoder.decode(chunk, { stream: true })
+          const parts = buffer.split('\n\n')
+          buffer = parts.pop() ?? ''
+
+          for (const part of parts) {
+            const line = part.trim()
+            if (!line.startsWith('data:')) continue
+
+            const data = line.slice(5).trim()
+
+            if (data === '[DONE]') {
+              res.write('data: [DONE]\n\n')
+              res.end()
+              return
+            }
+
+            try {
+              const json = JSON.parse(data)
+              const delta = json.choices?.[0]?.delta?.content
+              if (delta) {
+                res.write(`data: ${JSON.stringify({ delta })}\n\n`)
+              }
+            } catch {
+              // 空包或心跳，跳过
+            }
+          }
+        }
+
+        // 上游没给 [DONE] 就断了，补一个，前端才不会一直等
+        res.write('data: [DONE]\n\n')
+        res.end()
+      } catch (err) {
+        if (err.name === 'AbortError') return   // 客户端主动断开，不用报错
+        console.error(err)
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: '服务异常' }))
+        } else {
+          res.end()
+        }
+      }
     })
 
     return
@@ -46,5 +108,5 @@ const server = createServer((req, res) => {
 })
 
 server.listen(PORT, () => {
-  console.log(`mock server: http://localhost:${PORT}`)
+  console.log(`server: http://localhost:${PORT}`)
 })
