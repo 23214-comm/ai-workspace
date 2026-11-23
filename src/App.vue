@@ -59,6 +59,9 @@ interface Session {
   updatedAt: number       // 最后更新时间
 }
 
+// 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
+const API_BASE = import.meta.env.VITE_API_BASE ?? ''
+
 // ============ 1. 状态 ============
 
 // 输入框里的内容，v-model 双向绑定到 textarea
@@ -217,7 +220,7 @@ const send = async () => {
     // 第一个 await：等到「响应头」到达（status、headers 有了，body 还没开始读）
     // body 里传的是整个 target，不是 input —— 因为模型不记事，每次都得把历史全带上
     // JSON.stringify 是必须的：body 只能是字符串或二进制，不能直接塞 JS 对象
-    const resp = await fetch('/api/chat', {
+    const resp = await fetch(`${API_BASE}/api/chat`, {
       method: 'POST',
       signal: controller.signal,            // 把中断信号挂到这次请求上
       body: JSON.stringify({

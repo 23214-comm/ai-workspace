@@ -7,6 +7,25 @@ const API_URL = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
 const MODEL = 'glm-4-flash'
 
 const server = createServer((req, res) => {
+  // 线上前端在 Vercel、后端在 Render，属于不同域名，必须放行跨域
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
+
+  // 预检请求直接放行
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
+  // 保活探针：UptimeRobot 定时 ping，避免免费实例休眠
+  if (req.method === 'GET' && req.url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('ok')
+    return
+  }
+
   if (req.method === 'POST' && req.url === '/api/chat') {
     let body = ''
 
