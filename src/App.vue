@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, computed } from 'vue'
+import { ref, nextTick, computed, onMounted } from 'vue'
 //  ============ 0. 接口 ============
 // 一条消息长什么样
 interface Message {
@@ -141,6 +141,11 @@ const initSessions = () => {
 
 initSessions()
 
+// 打开页面时直接定位到当前会话的最新消息，而不是停在顶部
+onMounted(() => {
+  scrollToBottom()
+})
+
 // 发送按钮的点击事件
 const send = async () => {
   // 生成中不允许再发。Enter 是按钮之外的新入口，只能在这里拦
@@ -187,6 +192,22 @@ const send = async () => {
     // 消息入列后强制回到底部，否则新增的高度会把 autoScroll 的「在底部」判定撑破
     scrollToBottom()
 
+    // 先建空气泡，再发请求。
+    // 后端要等上游模型吐出第一个字才回响应头，所以 fetch 会一直挂到「首字时刻」；
+    // 如果等 fetch 返回再建气泡，「正在思考」只有几十毫秒，根本看不见
+    target.push({
+      id: uid(),
+      role: 'assistant',
+      content: '',
+      status: 'streaming'
+    })
+
+    // 记住这条助手消息的位置
+    idx = target.length - 1
+
+    // 空气泡出现也是新内容，跟着滚一下
+    scrollToBottom()
+
     // 每次发送都换一个新控制器，不能复用
     controller = new AbortController()
 
@@ -212,21 +233,6 @@ const send = async () => {
     if (!resp.ok) {
       throw new Error('网络请求失败')
     }
-
-    // 先 push 一条空的助手消息，后面收到一个字就往里塞一个字
-    // 如果等全部收完再 push，用户会盯着空白等好几秒，然后一次性看到全部——那就退化成第 2 块的一次性返回了
-    target.push({
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      status: 'streaming'
-    })
-
-    // 记住这条助手消息的位置
-    idx = target.length - 1
-
-    // 空气泡出现也是新内容，跟着滚一下，等首字时它不会挂在屏幕外
-    scrollToBottom()
 
     // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
     // 返回的 reader 是逐块读取器，每次 read() 给你网络刚到的那一块
