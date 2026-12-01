@@ -21,7 +21,8 @@
       <header class="chat-header">对话模式</header>
 
       <div class="messages" ref="messagesEl">
-        <div v-for="item in messages" class="message" :class="item.role" :key="item.id">{{ item.content }}
+        <div v-for="item in messages" class="message" :class="item.role" :key="item.id">
+          <div class="md-body" v-html="renderMd(item.content)"></div>
           <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
           <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
           <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
@@ -42,6 +43,13 @@
 
 <script setup lang="ts">
 import { ref, nextTick, computed, onMounted } from 'vue'
+import MarkdownIt from 'markdown-it'
+import DOMPurify from 'dompurify'
+import hljs from 'highlight.js'
+import 'highlight.js/styles/atom-one-light.css'
+import '@fontsource/jetbrains-mono/400.css'
+import '@fontsource/jetbrains-mono/700.css'
+
 //  ============ 0. 接口 ============
 // 一条消息长什么样
 interface Message {
@@ -74,7 +82,6 @@ const isGenerating = computed(() => generatingIds.value.has(currentId.value))
 // 控制器。每次发新请求都要重新 new，不能复用
 const controllers = new Map<string, AbortController>()
 
-
 // 所有会话
 const sessions = ref<Session[]>([])
 
@@ -98,6 +105,19 @@ const errorMsg = ref('')
 
 // 消息容器，用于滚动到底部
 const messagesEl = ref<HTMLDivElement | null>(null)
+
+const md: InstanceType<typeof MarkdownIt> = new MarkdownIt({
+  highlight(str: string, lang: string): string {
+    if (lang && hljs.getLanguage(lang)) {
+      try {
+        return `<pre class="hljs"><code>${hljs.highlight(str, { language: lang }).value}</code></pre>`
+      } catch { /* 忽略 */ }
+    }
+    // 没写语言或语言不支持，原样转义输出
+    return `<pre class="hljs"><code>${md.utils.escapeHtml(str)}</code></pre>`
+  }
+})
+const renderMd = (text: string) => DOMPurify.sanitize(md.render(text))
 
 // randomUUID 只在安全上下文（https / localhost）可用，局域网 http 访问时兜底
 const uid = () =>
@@ -636,5 +656,75 @@ const removeSession = (id: string) => {
   .session-del {
     opacity: 1;
   }
+}
+
+.md-body :deep(p) {
+  margin: 0 0 8px;
+}
+
+.md-body :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.md-body :deep(ul),
+.md-body :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.md-body :deep(code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e2e6ed;
+  border: 1px solid #d5dbe4;
+  font-family: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  font-size: 0.9em;
+}
+
+.md-body :deep(pre) {
+  margin: 0 0 8px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f6f8fa;
+  border: 1px solid #e1e4e8;
+  overflow-x: auto;
+}
+
+.md-body :deep(pre code) {
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 1em;
+}
+
+.md-body :deep(h1),
+.md-body :deep(h2),
+.md-body :deep(h3),
+.md-body :deep(h4) {
+  margin: 0 0 8px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.md-body :deep(h1) {
+  font-size: 1.25em;
+}
+
+.md-body :deep(h2) {
+  font-size: 1.12em;
+}
+
+.md-body :deep(h3) {
+  font-size: 1.02em;
+}
+
+.md-body :deep(h4) {
+  font-size: 1em;
+}
+
+.md-body :deep(h1:first-child),
+.md-body :deep(h2:first-child),
+.md-body :deep(h3:first-child) {
+  margin-top: 0;
 }
 </style>
