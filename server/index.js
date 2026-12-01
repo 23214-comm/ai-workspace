@@ -27,13 +27,15 @@ const server = createServer((req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/api/chat') {
-    let body = ''
+    const chunks = []
 
     req.on('data', (chunk) => {
-      body += chunk
+      chunks.push(chunk)
     })
 
     req.on('end', async () => {
+      // 先把字节拼齐再解码一次：逐块 toString 会在多字节汉字被 chunk 边界切开时产生乱码
+      const body = Buffer.concat(chunks).toString('utf8')
       const { messages } = JSON.parse(body || '{}')
 
       // 只把 role / content 发给模型，前端自带的 id、status 去掉
