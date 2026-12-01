@@ -157,12 +157,12 @@ const send = async () => {
   // 每次发送前清掉上一次的错误
   errorMsg.value = ''
 
-  // -1 表示空气泡还没创建。fetch 阶段就失败时，没有东西可标记
-  let idx = -1
-
   // 本次请求锁定的目标数组和会话，切换会话不影响它们
   let target: Message[] = []
   let session: Session | undefined
+
+  // 正在生成的那条助手消息。null 表示空气泡还没建，catch 里就没有对象可标记
+  let bubble: Message | null = null
 
   try {
     // trim 去掉首尾空白，防止只发一堆空格
@@ -205,8 +205,9 @@ const send = async () => {
       status: 'streaming'
     })
 
-    // 记住这条助手消息的位置
-    idx = target.length - 1
+    // 从数组里取回刚 push 的那条，拿到的是 Vue 的响应式代理。
+    // 不能直接用 push 进去的原始对象：改原始对象不经过代理，界面不会重新渲染
+    bubble = target[target.length - 1]
 
     // 空气泡出现也是新内容，跟着滚一下
     scrollToBottom()
@@ -283,16 +284,16 @@ const send = async () => {
         // [DONE] 是协议约定的结束标记，它不是 JSON
         // 必须 return，否则会继续往下走 JSON.parse('[DONE]') 直接抛 SyntaxError
         if (payload === '[DONE]') {
-          target[idx].status = 'done'    // 只改状态，内容不再追加
+          bubble.status = 'done'    // 只改状态，内容不再追加
           return
         }
 
-        // 先解析成对象（字符串 → 对象），才能解构
+        // 先解析成对象（字符串 → 对象），才能解构【【
         // 不能写 const { delta } = payload，因为 payload 是字符串，字符串上没有 delta 属性，会得到 undefined
         const { delta } = JSON.parse(payload)
 
-        // 只有通过 target[idx] 这一层代理改，Vue 才能察觉到变化并重新渲染
-        target[idx].content += delta
+        // bubble 是响应式代理，改它 Vue 才能察觉到变化并重新渲染
+        bubble.content += delta
 
         await nextTick()
         // 每追加一段文字后，都滚动到底部
@@ -300,22 +301,20 @@ const send = async () => {
       }
     }
     // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
-    target[idx].content += decoder.decode()
-    target[idx].status = 'error'
+    bubble.content += decoder.decode()
+    bubble.status = 'error'
   } catch (error) {
     // 用户主动点的停止
     if ((error as Error).name === 'AbortError') {
       // 回答还没生成完就被停掉
-      if (idx >= 0) {
-        target[idx].status = 'stopped'
-      }
+      if (bubble) bubble.status = 'stopped'
     } else {
       console.error(error)
       // 请求成功、读流/解析阶段出错
-      if (idx >= 0) {
-        target[idx].status = 'error'
+      if (bubble) {
+        bubble.status = 'error'
       } else {
-        // 请求根本没成功，没有空气泡可挂，只能全局提示
+        // 连空气泡都没建起来就失败了，没有对象可挂，只能全局提示
         errorMsg.value = '请求失败，请检查后端服务是否启动'
       }
     }
