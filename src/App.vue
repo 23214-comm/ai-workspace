@@ -68,12 +68,12 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 const input = ref<string>('')
 
 // 是否正在生成，控制按钮状态
-const isGenerating = ref<boolean>(false)
+const generatingIds = ref<Set<string>>(new Set())
+const isGenerating = computed(() => generatingIds.value.has(currentId.value))
 
-// 当前请求的控制器。每次发新请求都要重新 new，不能复用
-let controller: AbortController | null = null
+// 控制器。每次发新请求都要重新 new，不能复用
+const controllers = new Map<string, AbortController>()
 
-let generatingSessionId: string | null = null
 
 // 所有会话
 const sessions = ref<Session[]>([])
@@ -173,8 +173,6 @@ const send = async () => {
 
     target = messages.value
     session = currentSession.value
-    // 记下这次生成属于哪个会话
-    generatingSessionId = session?.id ?? null
 
     // 先 push 用户消息，再发请求
     // 原因：① 用户点完立刻看到自己的话，不用等网络；② 模型是无状态的，请求里要带完整上下文，包括这一条
@@ -213,17 +211,21 @@ const send = async () => {
     scrollToBottom()
 
     // 每次发送都换一个新控制器，不能复用
-    controller = new AbortController()
+    const ctrl = new AbortController()
 
-    // 进入生成状态：模板里按钮会变成「停止」
-    isGenerating.value = true
+    if (session) {
+      controllers.set(session.id, ctrl)
+
+      // 进入生成状态：模板里按钮会变成「停止」
+      generatingIds.value.add(session.id)
+    }
 
     // 第一个 await：等到「响应头」到达（status、headers 有了，body 还没开始读）
     // body 里传的是整个 target，不是 input —— 因为模型不记事，每次都得把历史全带上
     // JSON.stringify 是必须的：body 只能是字符串或二进制，不能直接塞 JS 对象
     const resp = await fetch(`${API_BASE}/api/chat`, {
       method: 'POST',
-      signal: controller.signal,            // 把中断信号挂到这次请求上
+      signal: ctrl.signal,            // 把中断信号挂到这次请求上
       body: JSON.stringify({
         messages: target
       }),
@@ -288,7 +290,7 @@ const send = async () => {
           return
         }
 
-        // 先解析成对象（字符串 → 对象），才能解构【【
+        // 先解析成对象（字符串 → 对象），才能解构
         // 不能写 const { delta } = payload，因为 payload 是字符串，字符串上没有 delta 属性，会得到 undefined
         const { delta } = JSON.parse(payload)
 
@@ -320,10 +322,11 @@ const send = async () => {
     }
   } finally {
     // 不管正常收完、return、还是被中断，都会执行到这里
-    isGenerating.value = false
-    generatingSessionId = null
+
     if (session) {
       session.updatedAt = Date.now()
+      generatingIds.value.delete(session.id)
+      controllers.delete(session.id)
       save()
     }
   }
@@ -331,13 +334,13 @@ const send = async () => {
 
 // 取消按钮的回调
 const stop = () => {
-  controller?.abort()    //抛出 AbortError 异常，触发 catch 里的 catch
+  controllers.get(currentId.value)?.abort()    // 抛 AbortError，走 catch 的 AbortError 分支
 }
 
 // 刷新/关闭页面时浏览器会单方面掐断流，抛出的不是 AbortError。
 // 主动 abort 一下，让它走「用户取消」那条路，存盘就是 stopped 而不是 error
 window.addEventListener('beforeunload', () => {
-  controller?.abort()
+  controllers.forEach(ctrl => ctrl.abort())
 })
 
 // Enter 发送，Shift + Enter 换行
@@ -401,8 +404,9 @@ const switchSession = (id: string) => {
 
 // 删除会话
 const removeSession = (id: string) => {
-  // 只有删的正好是正在生成的那个会话，才需要停
-  if (id === generatingSessionId) stop()
+  if (generatingIds.value.has(id)) {
+    controllers.get(id)?.abort()
+  }
 
   const index = sessions.value.findIndex(item => item.id === id)
   if (index === -1) return
@@ -414,7 +418,6 @@ const removeSession = (id: string) => {
       addSession()
     }
   }
-
   errorMsg.value = ''
   save()
 }    
