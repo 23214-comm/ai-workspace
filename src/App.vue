@@ -1,20 +1,8 @@
 <template>
   <div class="app">
     <!-- 左侧：会话列表 -->
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <span class="logo">AI 对话工作台</span>
-        <button class="new-chat" @click="addSession">＋ 新建</button>
-      </div>
-
-      <ul class="session-list">
-        <li v-for="item in sessions" :key="item.id" class="session-item" :class="{ active: item.id === currentId }"
-          @click="switchSession(item.id)">
-          <span class="session-title">{{ item.title }}</span>
-          <button class="session-del" @click.stop="removeSession(item.id)">×</button>
-        </li>
-      </ul>
-    </aside>
+    <Sidebar :sessions="sessions" :current-id="currentId" @create="addSession" @switch="switchSession"
+      @remove="removeSession" />
 
     <!-- 右侧：对话区 -->
     <main class="chat">
@@ -49,28 +37,12 @@ import hljs from 'highlight.js'
 import 'highlight.js/styles/atom-one-light.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/700.css'
-
-//  ============ 0. 接口 ============
-// 一条消息长什么样
-interface Message {
-  id: string                                  // 唯一标识，给 v-for 的 :key 用，避免复用错 DOM
-  role: 'user' | 'assistant'                  // 谁说的，决定气泡靠左还是靠右
-  content: string                             // 文字内容，流式时会被一段一段追加
-  status: 'streaming' | 'done' | 'stopped' | 'error'     // 只给 UI 用（比如显示光标/禁用按钮），不影响请求逻辑
-}
-
-// 一个会话长什么样
-interface Session {
-  id: string
-  title: string           // 左侧列表显示的文字
-  messages: Message[]
-  updatedAt: number       // 最后更新时间
-}
+import Sidebar from './components/Sidebar.vue'
+import type { Message, Session } from './types'
 
 // 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 
-// ============ 1. 状态 ============
 
 // 输入框里的内容，v-model 双向绑定到 textarea
 const input = ref<string>('')
@@ -113,7 +85,16 @@ const md: InstanceType<typeof MarkdownIt> = new MarkdownIt({
         return `<pre class="hljs"><code>${hljs.highlight(str, { language: lang }).value}</code></pre>`
       } catch { /* 忽略 */ }
     }
-    // 没写语言或语言不支持，原样转义输出
+    // 没写语言或语言不支持：在常见语言里自动识别，保证有高亮
+    try {
+      const auto = hljs.highlightAuto(str, [
+        'javascript', 'typescript', 'xml', 'css', 'json', 'bash', 'python', 'java'
+      ])
+      if (auto.value.includes('hljs-')) {
+        return `<pre class="hljs"><code>${auto.value}</code></pre>`
+      }
+    } catch { /* 忽略 */ }
+    // 实在识别不出，原样转义输出
     return `<pre class="hljs"><code>${md.utils.escapeHtml(str)}</code></pre>`
   }
 })
@@ -452,73 +433,6 @@ const removeSession = (id: string) => {
   height: 100%;
 }
 
-/* 左侧固定 280px，不参与伸缩 */
-.sidebar {
-  width: 280px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-right: 1px solid #e5e6eb;
-  background: #f7f8fa;
-  overflow-y: auto;
-}
-
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.logo {
-  font-weight: 600;
-  color: #1f2329;
-}
-
-.new-chat {
-  padding: 6px 10px;
-  border: 1px dashed #c9cdd4;
-  border-radius: 6px;
-  background: #fff;
-  color: #1f2329;
-  font: inherit;
-  cursor: pointer;
-}
-
-.new-chat:hover {
-  border-color: #1a56db;
-  color: #1a56db;
-}
-
-.session-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.session-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.session-item:hover {
-  background: #eceef1;
-}
-
-.session-item.active {
-  background: #e8f0fe;
-  color: #1a56db;
-}
-
 /* 右侧吃掉剩余宽度 */
 .chat {
   flex: 1;
@@ -553,7 +467,7 @@ const removeSession = (id: string) => {
 
 .message.assistant {
   align-self: flex-start;
-  background: #f2f3f5;
+  background: #f9fbff;
 }
 
 .message.user {
@@ -618,46 +532,6 @@ const removeSession = (id: string) => {
   font-size: 13px;
 }
 
-.session-title {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session-del {
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: #8f959e;
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.session-item:hover .session-del {
-  opacity: 1;
-}
-
-.session-del:hover {
-  background: rgba(0, 0, 0, 0.06);
-  color: #d54941;
-}
-
-/* 触摸设备没有 hover，直接常显 */
-@media (hover: none) {
-  .session-del {
-    opacity: 1;
-  }
-}
-
 .md-body :deep(p) {
   margin: 0 0 8px;
 }
@@ -675,8 +549,7 @@ const removeSession = (id: string) => {
 .md-body :deep(code) {
   padding: 1px 5px;
   border-radius: 4px;
-  background: #e2e6ed;
-  border: 1px solid #d5dbe4;
+  background: #edf0f4;
   font-family: 'JetBrains Mono', Consolas, 'Courier New', monospace;
   font-size: 0.9em;
 }
