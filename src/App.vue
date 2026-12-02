@@ -19,12 +19,7 @@
 
       <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
 
-      <footer class="composer">
-        <textarea v-model="input" class="composer-input" rows="2" placeholder="输入内容，Enter 发送（Shift + Enter 换行）"
-          @keydown.enter="onEnter"></textarea>
-        <button v-if="!isGenerating" class="composer-send" @click="send">发送</button>
-        <button v-else class="composer-send" @click="stop">取消</button>
-      </footer>
+      <ChatInput v-model="input" :is-generating="isGenerating" @send="send" @stop="stop" />
     </main>
   </div>
 </template>
@@ -38,6 +33,7 @@ import 'highlight.js/styles/atom-one-light.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/700.css'
 import Sidebar from './components/Sidebar.vue'
+import ChatInput from './components/ChatInput.vue'
 import type { Message, Session } from './types'
 
 // 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
@@ -344,17 +340,6 @@ window.addEventListener('beforeunload', () => {
   controllers.forEach(ctrl => ctrl.abort())
 })
 
-// Enter 发送，Shift + Enter 换行
-const onEnter = (e: KeyboardEvent) => {
-  // 中文输入法还在选词，这个 Enter 是确认候选词，不是发送
-  if (e.isComposing) return
-  // Shift + Enter 交给浏览器默认行为：换行
-  if (e.shiftKey) return
-  // 到这里才是真的要发，先干掉默认的换行
-  e.preventDefault()
-  send()
-}
-
 // 只在用户本来就在底部附近时才自动滚；他往上翻看历史时不打扰
 const autoScroll = () => {
   const el = messagesEl.value
@@ -474,42 +459,6 @@ const removeSession = (id: string) => {
   align-self: flex-end;
   background: #1a56db;
   color: #fff;
-}
-
-.composer {
-  display: flex;
-  gap: 8px;
-  padding: 16px 24px;
-  border-top: 1px solid #e5e6eb;
-}
-
-.composer-input {
-  flex: 1;
-  resize: none;
-  padding: 10px 12px;
-  border: 1px solid #e5e6eb;
-  border-radius: 8px;
-  font: inherit;
-  line-height: 1.5;
-  outline: none;
-}
-
-.composer-input:focus {
-  border-color: #1a56db;
-}
-
-.composer-send {
-  padding: 0 20px;
-  border: none;
-  border-radius: 8px;
-  background: #1a56db;
-  color: #fff;
-  font: inherit;
-  cursor: pointer;
-}
-
-.composer-send:hover {
-  background: #1747b8;
 }
 
 /* 消息底部的状态提示 */
