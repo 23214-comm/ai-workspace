@@ -8,14 +8,7 @@
     <main class="chat">
       <header class="chat-header">对话模式</header>
 
-      <div class="messages" ref="messagesEl">
-        <div v-for="item in messages" class="message" :class="item.role" :key="item.id">
-          <div class="md-body" v-html="renderMd(item.content)"></div>
-          <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
-          <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
-          <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
-        </div>
-      </div>
+      <MessageList ref="messageListRef" :messages="messages" />
 
       <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
 
@@ -26,19 +19,15 @@
 
 <script setup lang="ts">
 import { ref, nextTick, computed, onMounted } from 'vue'
-import MarkdownIt from 'markdown-it'
-import DOMPurify from 'dompurify'
-import hljs from 'highlight.js'
-import 'highlight.js/styles/atom-one-light.css'
-import '@fontsource/jetbrains-mono/400.css'
-import '@fontsource/jetbrains-mono/700.css'
 import Sidebar from './components/Sidebar.vue'
 import ChatInput from './components/ChatInput.vue'
+import MessageList from './components/MessageList.vue'
 import type { Message, Session } from './types'
 
 // 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 
+const messageListRef = ref<InstanceType<typeof MessageList> | null>(null)
 
 // 输入框里的内容，v-model 双向绑定到 textarea
 const input = ref<string>('')
@@ -70,31 +59,6 @@ const STORAGE_KEY = 'ai-chat-workbench-sessions'
 
 // 全局错误提示。不进 messages 数组，否则下次请求会把它当历史发给模型
 const errorMsg = ref('')
-
-// 消息容器，用于滚动到底部
-const messagesEl = ref<HTMLDivElement | null>(null)
-
-const md: InstanceType<typeof MarkdownIt> = new MarkdownIt({
-  highlight(str: string, lang: string): string {
-    if (lang && hljs.getLanguage(lang)) {
-      try {
-        return `<pre class="hljs"><code>${hljs.highlight(str, { language: lang }).value}</code></pre>`
-      } catch { /* 忽略 */ }
-    }
-    // 没写语言或语言不支持：在常见语言里自动识别，保证有高亮
-    try {
-      const auto = hljs.highlightAuto(str, [
-        'javascript', 'typescript', 'xml', 'css', 'json', 'bash', 'python', 'java'
-      ])
-      if (auto.value.includes('hljs-')) {
-        return `<pre class="hljs"><code>${auto.value}</code></pre>`
-      }
-    } catch { /* 忽略 */ }
-    // 实在识别不出，原样转义输出
-    return `<pre class="hljs"><code>${md.utils.escapeHtml(str)}</code></pre>`
-  }
-})
-const renderMd = (text: string) => DOMPurify.sanitize(md.render(text))
 
 // randomUUID 只在安全上下文（https / localhost）可用，局域网 http 访问时兜底
 const uid = () =>
@@ -143,7 +107,7 @@ initSessions()
 
 // 打开页面时直接定位到当前会话的最新消息，而不是停在顶部
 onMounted(() => {
-  scrollToBottom()
+  messageListRef.value?.scrollToBottom()
 })
 
 // 发送按钮的点击事件
@@ -188,7 +152,7 @@ const send = async () => {
     input.value = ''
 
     // 消息入列后强制回到底部，否则新增的高度会把 autoScroll 的「在底部」判定撑破
-    scrollToBottom()
+    messageListRef.value?.scrollToBottom()
 
     // 先建空气泡，再发请求。
     // 后端要等上游模型吐出第一个字才回响应头，所以 fetch 会一直挂到「首字时刻」；
@@ -205,7 +169,7 @@ const send = async () => {
     bubble = target[target.length - 1]
 
     // 空气泡出现也是新内容，跟着滚一下
-    scrollToBottom()
+    messageListRef.value?.scrollToBottom()
 
     // 每次发送都换一个新控制器，不能复用
     const ctrl = new AbortController()
@@ -296,7 +260,7 @@ const send = async () => {
 
         await nextTick()
         // 每追加一段文字后，都滚动到底部
-        autoScroll()
+        messageListRef.value?.autoScroll()
       }
     }
     // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
@@ -340,24 +304,6 @@ window.addEventListener('beforeunload', () => {
   controllers.forEach(ctrl => ctrl.abort())
 })
 
-// 只在用户本来就在底部附近时才自动滚；他往上翻看历史时不打扰
-const autoScroll = () => {
-  const el = messagesEl.value
-  if (!el) return
-
-  // 距离底部小于 60px 就算「在底部」
-  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60
-  if (nearBottom) {
-    el.scrollTop = el.scrollHeight
-  }
-}
-
-// 强制滚到底：用户刚发消息时用，不管他之前滚到哪
-const scrollToBottom = async () => {
-  await nextTick()
-  const el = messagesEl.value
-  if (el) el.scrollTop = el.scrollHeight
-}
 
 // 保存到本地存储
 const save = () => {
@@ -384,7 +330,7 @@ const switchSession = (id: string) => {
   save()
 
   // 切过去后直接看到这个会话的最新消息，而不是停在中间
-  scrollToBottom()
+  messageListRef.value?.scrollToBottom()
 }
 
 
@@ -432,46 +378,6 @@ const removeSession = (id: string) => {
   font-weight: 600;
 }
 
-/* 消息区吃掉中间所有剩余高度，内容多了自己滚动 */
-.messages {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.message {
-  max-width: 70%;
-  padding: 10px 14px;
-  border-radius: 10px;
-  line-height: 1.7;
-}
-
-.message.assistant {
-  align-self: flex-start;
-  background: #f9fbff;
-}
-
-.message.user {
-  align-self: flex-end;
-  background: #1a56db;
-  color: #fff;
-}
-
-/* 消息底部的状态提示 */
-.msg-hint {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #8f959e;
-}
-
-.msg-hint.is-error {
-  color: #e34d59;
-}
-
 .error-tip {
   margin: 0 24px 12px;
   padding: 8px 12px;
@@ -479,74 +385,5 @@ const removeSession = (id: string) => {
   background: #fdecee;
   color: #d54941;
   font-size: 13px;
-}
-
-.md-body :deep(p) {
-  margin: 0 0 8px;
-}
-
-.md-body :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.md-body :deep(ul),
-.md-body :deep(ol) {
-  margin: 0 0 8px;
-  padding-left: 20px;
-}
-
-.md-body :deep(code) {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #edf0f4;
-  font-family: 'JetBrains Mono', Consolas, 'Courier New', monospace;
-  font-size: 0.9em;
-}
-
-.md-body :deep(pre) {
-  margin: 0 0 8px;
-  padding: 12px;
-  border-radius: 6px;
-  background: #f6f8fa;
-  border: 1px solid #e1e4e8;
-  overflow-x: auto;
-}
-
-.md-body :deep(pre code) {
-  padding: 0;
-  background: none;
-  border: none;
-  font-size: 1em;
-}
-
-.md-body :deep(h1),
-.md-body :deep(h2),
-.md-body :deep(h3),
-.md-body :deep(h4) {
-  margin: 0 0 8px;
-  line-height: 1.4;
-  font-weight: 600;
-}
-
-.md-body :deep(h1) {
-  font-size: 1.25em;
-}
-
-.md-body :deep(h2) {
-  font-size: 1.12em;
-}
-
-.md-body :deep(h3) {
-  font-size: 1.02em;
-}
-
-.md-body :deep(h4) {
-  font-size: 1em;
-}
-
-.md-body :deep(h1:first-child),
-.md-body :deep(h2:first-child),
-.md-body :deep(h3:first-child) {
-  margin-top: 0;
 }
 </style>
