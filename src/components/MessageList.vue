@@ -2,6 +2,8 @@
   <div class="messages" ref="messagesEl">
     <div v-for="item in messages" class="message" :class="item.role" :key="item.id">
       <div class="md-body" v-html="renderMd(item.content)"></div>
+      <button v-if="item.role === 'assistant' && item.status !== 'streaming'" class="regen-btn"
+        @click="emit('regenerate', item.id)">重新生成</button>
       <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
       <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
       <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
@@ -21,6 +23,10 @@ import type { Message } from '../types'
 
 defineProps<{
   messages: Message[]
+}>()
+
+const emit = defineEmits<{
+  regenerate: [id: string]
 }>()
 
 const messagesEl = ref<HTMLDivElement | null>(null)
@@ -175,5 +181,17 @@ defineExpose({ autoScroll, scrollToBottom })
 .md-body :deep(h2:first-child),
 .md-body :deep(h3:first-child) {
   margin-top: 0;
+}
+
+.regen-btn {
+  margin-top: 6px;
+  padding: 2px 8px;
+  font-size: 13px;
+  color: #1a56db;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  background: rgba(26, 86, 219, 0.08);
 }
 </style>

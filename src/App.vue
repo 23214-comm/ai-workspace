@@ -8,7 +8,7 @@
     <main class="chat">
       <header class="chat-header">对话模式</header>
 
-      <MessageList ref="messageListRef" :messages="messages" />
+      <MessageList @regenerate="regenerate" ref="messageListRef" :messages="messages" />
 
       <div v-if="errorMsg" class="error-tip">{{ errorMsg }}</div>
 
@@ -352,7 +352,23 @@ const removeSession = (id: string) => {
   }
   errorMsg.value = ''
   save()
-}    
+}
+
+// 重新生成：删掉被点击那一轮的提问及其后所有消息，把提问放回输入框重新发送
+const regenerate = (id: string) => {
+  if (isGenerating.value) return
+  const list = messages.value
+  const idx = list.findIndex(item => item.id === id)
+  if (idx === -1) return               // 这条消息已经不在了
+  let i = idx - 1
+  while (i >= 0 && list[i].role !== 'user') i--
+  if (i < 0) return
+  const text = list[i].content
+  list.splice(i)                       // 删掉这条 user 和它后面的所有消息
+  input.value = text                   // 内容放回输入框
+  send()
+}
+
 </script>
 
 
