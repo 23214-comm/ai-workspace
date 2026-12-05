@@ -1,5 +1,5 @@
 <template>
-  <div class="messages" ref="messagesEl">
+  <div class="messages" ref="messagesEl" @click="handleCopyClick">
     <div v-for="item in messages" class="message" :class="item.role" :key="item.id">
       <div class="md-body" v-html="renderMd(item.content)"></div>
       <button v-if="item.role === 'assistant' && item.status !== 'streaming'" class="regen-btn"
@@ -50,7 +50,21 @@ const md: InstanceType<typeof MarkdownIt> = new MarkdownIt({
   }
 })
 
-const renderMd = (text: string) => DOMPurify.sanitize(md.render(text))
+// 给每个代码块套一层容器，右上角放一个复制按钮
+const defaultFence = md.renderer.rules.fence!
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const html = defaultFence(tokens, idx, options, env, self)
+  // 流式输出时未闭合的代码块也会被渲染，只有最后一行是收尾的 ``` 才加复制按钮
+  const lines: string[] = (env?.lines as string[]) ?? []
+  const lastLine = token.map ? (lines[token.map[1] - 1] ?? '') : ''
+  const closed = lastLine.trimStart().startsWith(token.markup)
+  const btn = closed ? '<button class="copy-btn" type="button">复制</button>' : ''
+  return `<div class="code-wrap">${btn}${html}</div>`
+}
+
+const renderMd = (text: string) =>
+  DOMPurify.sanitize(md.render(text, { lines: text.split('\n') }))
 
 // 只在用户本来就在底部附近时才自动滚；他往上翻看历史时不打扰
 const autoScroll = () => {
@@ -67,6 +81,21 @@ const scrollToBottom = async () => {
   await nextTick()
   const el = messagesEl.value
   if (el) el.scrollTop = el.scrollHeight
+}
+
+// 事件委托：点的是复制按钮，就复制它旁边 code 里的文字
+const handleCopyClick = async (e: MouseEvent) => {
+  const btn = (e.target as HTMLElement).closest('.copy-btn')
+  if (!btn) return
+  const code = btn.closest('.code-wrap')?.querySelector('code')
+  if (!code) return
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '')
+    btn.textContent = '✓'
+  } catch {
+    btn.textContent = '复制失败'
+  }
+  setTimeout(() => { btn.textContent = '复制' }, 1500)
 }
 
 // 把滚动方法暴露给父组件调用
@@ -112,6 +141,11 @@ defineExpose({ autoScroll, scrollToBottom })
 
 .msg-hint.is-error {
   color: #e34d59;
+}
+
+/* 正文字号和代码块统一到 15px，读起来不费眼 */
+.md-body {
+  font-size: 15px;
 }
 
 .md-body :deep(p) {
@@ -193,5 +227,29 @@ defineExpose({ autoScroll, scrollToBottom })
   border-radius: 4px;
   cursor: pointer;
   background: rgba(26, 86, 219, 0.08);
+}
+
+/* v-html 插入的元素没有 scoped 的 data-v 属性，必须用 :deep 穿透 */
+.md-body :deep(.code-wrap) {
+  position: relative;
+  margin: 0 0 8px;
+}
+
+.md-body :deep(.code-wrap pre) {
+  margin: 0;
+}
+
+.md-body :deep(.copy-btn) {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 2px 8px;
+  font-size: 16px;
+  line-height: 1.6;
+  color: #57606a;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  cursor: pointer;
 }
 </style>
