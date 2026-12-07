@@ -36,10 +36,16 @@ const server = createServer((req, res) => {
     req.on('end', async () => {
       // 先把字节拼齐再解码一次：逐块 toString 会在多字节汉字被 chunk 边界切开时产生乱码
       const body = Buffer.concat(chunks).toString('utf8')
-      const { messages } = JSON.parse(body || '{}')
+      const { messages, tools } = JSON.parse(body || '{}')
 
-      // 只把 role / content 发给模型，前端自带的 id、status 去掉
-      const payload = messages.map(({ role, content }) => ({ role, content }))
+      // 只保留模型认识的字段：id、status 是前端自己用的，去掉；
+      // tool_calls / tool_call_id 是工具调用要用的，必须保留
+      const payload = messages.map((m) => {
+        const msg = { role: m.role, content: m.content ?? null }
+        if (m.tool_calls) msg.tool_calls = m.tool_calls
+        if (m.tool_call_id) msg.tool_call_id = m.tool_call_id
+        return msg
+      })
 
       // 用户点取消或刷新时，浏览器会断开，及时停掉上游，别白烧 token
       const controller = new AbortController()
@@ -54,7 +60,12 @@ const server = createServer((req, res) => {
             Authorization: `Bearer ${API_KEY}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ model: MODEL, messages: payload, stream: true }),
+          body: JSON.stringify({
+            model: MODEL,
+            messages: payload,
+            stream: true,
+            ...(tools?.length ? { tools } : {}),
+          }),
           signal: controller.signal,
         })
 
@@ -96,9 +107,16 @@ const server = createServer((req, res) => {
 
             try {
               const json = JSON.parse(data)
-              const delta = json.choices?.[0]?.delta?.content
-              if (delta) {
-                res.write(`data: ${JSON.stringify({ delta })}\n\n`)
+              const choice = json.choices?.[0]
+              const delta = choice?.delta
+              if (delta?.content) {
+                res.write(`data: ${JSON.stringify({ delta: delta.content })}\n\n`)
+              }
+              if (delta?.tool_calls) {
+                res.write(`data: ${JSON.stringify({ tool_calls: delta.tool_calls })}\n\n`)
+              }
+              if (choice?.finish_reason) {
+                res.write(`data: ${JSON.stringify({ finish_reason: choice.finish_reason })}\n\n`)
               }
             } catch {
               // 空包或心跳，跳过

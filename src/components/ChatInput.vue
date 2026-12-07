@@ -3,7 +3,7 @@
     <textarea v-model="input" class="composer-input" rows="2" placeholder="输入内容，Enter 发送（Shift + Enter 换行）"
       @keydown.enter="onEnter"></textarea>
     <button v-if="!isGenerating" class="composer-send" @click="emit('send')">发送</button>
-    <button v-else class="composer-send" @click="emit('stop')">取消</button>
+    <button v-else class="composer-send" @click="emit('stop')">停止</button>
   </footer>
 </template>
 

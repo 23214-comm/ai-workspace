@@ -1,18 +1,27 @@
 <template>
   <div class="messages" ref="messagesEl" @click="handleCopyClick">
-    <div v-for="item in messages" class="message" :class="item.role" :key="item.id">
-      <div class="md-body" v-html="renderMd(item.content)"></div>
-      <button v-if="item.role === 'assistant' && item.status !== 'streaming'" class="regen-btn"
-        @click="emit('regenerate', item.id)">重新生成</button>
-      <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
-      <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
-      <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
+    <div v-for="block in blocks" :key="block.key" class="message" :class="block.user ? 'user' : 'assistant'">
+      <div v-if="block.user" class="user-text">{{ block.user.content }}</div>
+      <template v-else>
+        <template v-for="item in block.items" :key="item.id">
+          <div v-if="item.role === 'tool'" class="msg-hint">工具结果：{{ item.content }}</div>
+          <template v-else>
+            <div v-if="item.content" class="md-body" v-html="renderMd(item.content)"></div>
+            <div v-if="item.toolCalls?.length" class="msg-hint">调用工具：{{ item.toolCalls[0].function.name }}</div>
+            <div v-if="item.status === 'streaming' && !item.content" class="msg-hint">正在思考…</div>
+            <div v-if="item.status === 'stopped'" class="msg-hint">已停止</div>
+            <div v-if="item.status === 'error'" class="msg-hint is-error">请求失败</div>
+          </template>
+        </template>
+        <button v-if="canRegenerate(block.items)" class="regen-btn"
+          @click="emit('regenerate', lastId(block.items))">重新生成</button>
+      </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick } from 'vue'
+import { ref, nextTick, computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js'
@@ -21,9 +30,42 @@ import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/700.css'
 import type { Message } from '../types'
 
-defineProps<{
+const props = defineProps<{
   messages: Message[]
 }>()
+
+// 把「用户提问 + 后面所有助手/工具消息」归成一整轮，整轮画在同一个气泡里
+interface Block {
+  key: string
+  user: Message | null
+  items: Message[]
+}
+
+const blocks = computed<Block[]>(() => {
+  const out: Block[] = []
+  for (const m of props.messages) {
+    if (m.role === 'user') {
+      out.push({ key: m.id, user: m, items: [] })
+      continue
+    }
+    const last = out[out.length - 1]
+    if (last && !last.user) {
+      last.items.push(m)
+    } else {
+      out.push({ key: m.id, user: null, items: [m] })
+    }
+  }
+  return out
+})
+
+// 轮次最后一条是真正的回答（不是工具调用轮）时，才显示「重新生成」
+const canRegenerate = (items: Message[]) => {
+  const last = items[items.length - 1]
+  return !!last && last.role === 'assistant' && last.status !== 'streaming'
+    && !last.toolCalls?.length && !!last.content
+}
+
+const lastId = (items: Message[]) => items[items.length - 1].id
 
 const emit = defineEmits<{
   regenerate: [id: string]
@@ -252,4 +294,12 @@ defineExpose({ autoScroll, scrollToBottom })
   border: none;
   cursor: pointer;
 }
+
+.user-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 15px;
+}
+
+
 </style>

@@ -22,7 +22,7 @@ import { ref, nextTick, computed, onMounted } from 'vue'
 import Sidebar from './components/Sidebar.vue'
 import ChatInput from './components/ChatInput.vue'
 import MessageList from './components/MessageList.vue'
-import type { Message, Session } from './types'
+import type { Message, Session, ToolCall } from './types'
 
 // 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
@@ -110,186 +110,177 @@ onMounted(() => {
   messageListRef.value?.scrollToBottom()
 })
 
-// 发送按钮的点击事件
-const send = async () => {
-  // 生成中不允许再发。Enter 是按钮之外的新入口，只能在这里拦
-  if (isGenerating.value) return
+// —— Function Calling：工具清单 + 执行 ——
+const TOOLS = [{
+  type: 'function',
+  function: {
+    name: 'get_current_time',
+    description: '获取当前日期和时间。用户问“现在几点”“今天几号”时调用',
+    parameters: { type: 'object', properties: {} }
+  }
+}]
 
-  // 每次发送前清掉上一次的错误
-  errorMsg.value = ''
+// 模型只负责点名，真正干活的是这里
+const runTool = (name: string, _args: Record<string, unknown>) => {
+  if (name === 'get_current_time') {
+    return new Date().toLocaleString('zh-CN', { hour12: false })
+  }
+  return `未知工具：${name}`
+}
 
-  // 本次请求锁定的目标数组和会话，切换会话不影响它们
-  let target: Message[] = []
-  let session: Session | undefined
+// 发一轮请求：建气泡 → 读流 → 返回气泡和收集到的工具调用
+const streamOnce = async (
+  target: Message[],
+  ctrl: AbortController
+): Promise<{ bubble: Message; toolCalls: ToolCall[] }> => {
+  target.push({
+    id: uid(),
+    role: 'assistant',
+    content: '',
+    status: 'streaming',
+  })
+  const bubble = target[target.length - 1]
+  messageListRef.value?.scrollToBottom()
 
-  // 正在生成的那条助手消息。null 表示空气泡还没建，catch 里就没有对象可标记
-  let bubble: Message | null = null
+  const resp = await fetch(`${API_BASE}/api/chat`, {
+    method: 'POST',
+    signal: ctrl.signal,
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      messages: target.map(m => ({
+        role: m.role,
+        content: m.content || null,
+        ...(m.toolCalls ? { tool_calls: m.toolCalls } : {}),
+        ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+      })),
+      tools: TOOLS,
+    }),
+  })
+
+  if (!resp.ok) throw new Error('网络请求失败')
+
+  const reader = resp.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const toolCalls: ToolCall[] = []
 
   try {
-    // trim 去掉首尾空白，防止只发一堆空格
-    const text = input.value.trim()
-    if (text === '') {
-      return                                    // 空消息直接退出，不发请求
-    }
-
-    target = messages.value
-    session = currentSession.value
-
-    // 先 push 用户消息，再发请求
-    // 原因：① 用户点完立刻看到自己的话，不用等网络；② 模型是无状态的，请求里要带完整上下文，包括这一条
-    target.push({
-      id: uid(),                  // 浏览器内置的 UUID 生成器，保证 id 不重复
-      role: 'user',
-      content: text,
-      status: 'done'
-    })
-
-    // 第一次说话时，用这句话给会话起个名字
-    if (session && session.title === '新会话') {
-      session.title = text
-    }
-    // 清空输入框，让用户可以继续打字
-    input.value = ''
-
-    // 消息入列后强制回到底部，否则新增的高度会把 autoScroll 的「在底部」判定撑破
-    messageListRef.value?.scrollToBottom()
-
-    // 先建空气泡，再发请求。
-    // 后端要等上游模型吐出第一个字才回响应头，所以 fetch 会一直挂到「首字时刻」；
-    // 如果等 fetch 返回再建气泡，「正在思考」只有几十毫秒，根本看不见
-    target.push({
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      status: 'streaming'
-    })
-
-    // 从数组里取回刚 push 的那条，拿到的是 Vue 的响应式代理。
-    // 不能直接用 push 进去的原始对象：改原始对象不经过代理，界面不会重新渲染
-    bubble = target[target.length - 1]
-
-    // 空气泡出现也是新内容，跟着滚一下
-    messageListRef.value?.scrollToBottom()
-
-    // 每次发送都换一个新控制器，不能复用
-    const ctrl = new AbortController()
-
-    if (session) {
-      controllers.set(session.id, ctrl)
-
-      // 进入生成状态：模板里按钮会变成「停止」
-      generatingIds.value.add(session.id)
-    }
-
-    // 第一个 await：等到「响应头」到达（status、headers 有了，body 还没开始读）
-    // body 里传的是整个 target，不是 input —— 因为模型不记事，每次都得把历史全带上
-    // JSON.stringify 是必须的：body 只能是字符串或二进制，不能直接塞 JS 对象
-    const resp = await fetch(`${API_BASE}/api/chat`, {
-      method: 'POST',
-      signal: ctrl.signal,            // 把中断信号挂到这次请求上
-      body: JSON.stringify({
-        messages: target
-      }),
-      headers: {
-        'Content-Type': 'application/json'      // 告诉后端「我发的是 JSON」
-      }
-    })
-
-    // fetch 只在断网/跨域这类网络层错误时 reject，4xx、5xx 都会正常返回
-    // 所以必须自己看 resp.ok（浏览器按 2xx 算出来的只读属性）
-    if (!resp.ok) {
-      throw new Error('网络请求失败')
-    }
-
-    // resp.body 是 ReadableStream，! 表示「我确定它不是 null」
-    // 返回的 reader 是逐块读取器，每次 read() 给你网络刚到的那一块
-    const reader = resp.body!.getReader()
-
-    // 网络传的是字节，decode 把字节翻译成字符串
-    const decoder = new TextDecoder()
-
-    // 缓冲区：存放「还没凑成完整一条消息」的残渣
-    // 必须是 let —— 它在循环里被反复重新赋值
-    let buffer = ''
-
     while (true) {
-      // read() 返回 Promise，解构出 done 和 value
-      // value 是这一块的二进制（Uint8Array），done 为 true 表示服务端已经关闭连接
       const { done, value } = await reader.read()
-
-      // done 是「连接层」结束，不是「协议层」结束。异常断开时不会有 data: [DONE]，只有 done
       if (done) break
 
-      // 字节转文字
-      // stream: true 表示「后面还有」，遇到末尾被切成半个的 UTF-8 汉字就先扣着不翻译，
-      // 等下一块拼完整再翻。不加的话会翻出乱码 �
       buffer += decoder.decode(value, { stream: true })
-
-      // 协议规定每条消息以空行 \n\n 结尾，所以用 \n\n 切
-      // 用 const：这是本轮循环新算出来的值，声明一次就够
       const parts = buffer.split('\n\n')
-
-      // 最后一段是「最后一个 \n\n 之后的内容」，可能是空串，也可能是半条残消息
-      // pop() 把它从数组里取走，留到下一轮和新的数据拼在一起 —— 这就是处理半包
       buffer = parts.pop()!
 
-      // 剩下的 parts 都是完整的消息，逐条解析
       for (const part of parts) {
-        // 切出来的片段可能带换行或空格，先 trim 干净
         const line = part.trim()
-
-        // 防御性跳过：SSE 里可能存在心跳注释行（以 : 开头）或空行，不是我们要的数据
         if (!line.startsWith('data:')) continue
-
-        // "data:" 占 5 个字符，切掉前缀，剩下的才是 JSON 字符串
         const payload = line.slice(5).trim()
 
-        // [DONE] 是协议约定的结束标记，它不是 JSON
-        // 必须 return，否则会继续往下走 JSON.parse('[DONE]') 直接抛 SyntaxError
         if (payload === '[DONE]') {
-          bubble.status = 'done'    // 只改状态，内容不再追加
-          return
+          bubble.status = 'done'
+          return { bubble, toolCalls: toolCalls.filter(Boolean) }
         }
 
-        // 先解析成对象（字符串 → 对象），才能解构
-        // 不能写 const { delta } = payload，因为 payload 是字符串，字符串上没有 delta 属性，会得到 undefined
-        const { delta } = JSON.parse(payload)
+        const event = JSON.parse(payload)
 
-        // bubble 是响应式代理，改它 Vue 才能察觉到变化并重新渲染
-        bubble.content += delta
+        // 普通文字
+        if (typeof event.delta === 'string') {
+          bubble.content += event.delta
+          await nextTick()
+          messageListRef.value?.autoScroll()
+          continue
+        }
 
-        await nextTick()
-        // 每追加一段文字后，都滚动到底部
-        messageListRef.value?.autoScroll()
+        // 工具调用：参数逐段到达，按 index 拼
+        if (Array.isArray(event.tool_calls)) {
+          for (const tc of event.tool_calls) {
+            const i = tc.index ?? 0
+            if (!toolCalls[i]) {
+              toolCalls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } }
+            }
+            if (tc.id) toolCalls[i].id = tc.id
+            if (tc.function?.name) toolCalls[i].function.name += tc.function.name
+            if (tc.function?.arguments) toolCalls[i].function.arguments += tc.function.arguments
+          }
+        }
       }
     }
-    // 走到这里说明没收到 [DONE] 就断了，属于异常,把 decoder 里剩下的半个字符冲出来，防止末尾丢字
     bubble.content += decoder.decode()
     bubble.status = 'error'
-  } catch (error) {
-    // 用户主动点的停止
-    if ((error as Error).name === 'AbortError') {
-      // 回答还没生成完就被停掉
-      if (bubble) bubble.status = 'stopped'
-    } else {
-      console.error(error)
-      // 请求成功、读流/解析阶段出错
-      if (bubble) {
-        bubble.status = 'error'
-      } else {
-        // 连空气泡都没建起来就失败了，没有对象可挂，只能全局提示
-        errorMsg.value = '请求失败，请检查后端服务是否启动'
+  } catch (err) {
+    bubble.status = (err as Error).name === 'AbortError' ? 'stopped' : 'error'
+    throw err
+  }
+
+  return { bubble, toolCalls: [] }
+}
+
+// 发送按钮的点击事件
+const send = async () => {
+  if (isGenerating.value) return
+  errorMsg.value = ''
+
+  const text = input.value.trim()
+  if (text === '') return
+
+  const target = messages.value
+  const session = currentSession.value
+  if (!session) return
+
+  target.push({
+    id: uid(),
+    role: 'user',
+    content: text,
+    status: 'done'
+  })
+
+  if (session.title === '新会话') session.title = text
+  input.value = ''
+  messageListRef.value?.scrollToBottom()
+
+  const ctrl = new AbortController()
+  controllers.set(session.id, ctrl)
+  generatingIds.value.add(session.id)
+
+  try {
+    for (let round = 0; round < 3; round++) {
+      const { bubble, toolCalls } = await streamOnce(target, ctrl)
+
+      if (toolCalls.length === 0) break
+
+      bubble.toolCalls = toolCalls
+      bubble.status = 'done'
+
+      for (const tc of toolCalls) {
+        let args: Record<string, unknown> = {}
+        try {
+          args = JSON.parse(tc.function.arguments || '{}')
+        } catch { /* 参数不合法就当空对象 */ }
+
+        target.push({
+          id: uid(),
+          role: 'tool',
+          content: runTool(tc.function.name, args),
+          status: 'done',
+          toolCallId: tc.id,
+        })
       }
+      messageListRef.value?.scrollToBottom()
+    }
+  } catch (error) {
+    if ((error as Error).name !== 'AbortError') {
+      console.error(error)
+      errorMsg.value = '请求失败，请检查后端服务是否启动'
     }
   } finally {
-    // 不管正常收完、return、还是被中断，都会执行到这里
-
-    if (session) {
-      session.updatedAt = Date.now()
-      generatingIds.value.delete(session.id)
-      controllers.delete(session.id)
-      save()
-    }
+    session.updatedAt = Date.now()
+    generatingIds.value.delete(session.id)
+    controllers.delete(session.id)
+    save()
   }
 }
 
