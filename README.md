@@ -11,7 +11,7 @@
 | 构建     | Vite                                      |
 | 后端     | Node.js 原生 `http`（无框架）             |
 | 流式协议 | SSE（Server-Sent Events）                 |
-| 模型     | 智谱 GLM-4-Flash                          |
+| 模型     | 智谱 GLM-5.3-FlashX                       |
 | 渲染     | markdown-it + highlight.js + DOMPurify    |
 | 本地存储 | localStorage                              |
 
