@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 const PORT = process.env.PORT || 3001
 const API_KEY = process.env.ZHIPU_API_KEY
 const API_URL = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
-const MODEL = 'glm-4-flash'
+const MODEL = 'glm-5.3-flashx'
 
 const server = createServer((req, res) => {
   // 线上前端在 Vercel、后端在 Render，属于不同域名，必须放行跨域
@@ -47,6 +47,12 @@ const server = createServer((req, res) => {
         return msg
       })
 
+      // 强制涉及时必须调用工具，减少模型凭记忆编时间
+      payload.unshift({
+        role: 'system',
+        content: '你有一个查询当前时间的工具。涉及当前时间、日期时必须调用工具，禁止凭记忆回答。'
+      })
+
       // 用户点取消或刷新时，浏览器会断开，及时停掉上游，别白烧 token
       const controller = new AbortController()
       res.on('close', () => {
@@ -63,6 +69,7 @@ const server = createServer((req, res) => {
           body: JSON.stringify({
             model: MODEL,
             messages: payload,
+            temperature: 0.2,
             stream: true,
             ...(tools?.length ? { tools } : {}),
           }),

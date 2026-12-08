@@ -115,7 +115,7 @@ const TOOLS = [{
   type: 'function',
   function: {
     name: 'get_current_time',
-    description: '获取当前日期和时间。用户问“现在几点”“今天几号”时调用',
+    description: '获取当前日期和时间。用户询问当前时间、日期时必须调用本工具，禁止凭空回答',
     parameters: { type: 'object', properties: {} }
   }
 }]
