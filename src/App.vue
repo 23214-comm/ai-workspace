@@ -24,7 +24,7 @@ import ChatInput from './components/ChatInput.vue'
 import MessageList from './components/MessageList.vue'
 import type { Message, Session, ToolCall } from './types'
 
-// 后端地址：本地留空走 Vite 代理，线上在环境变量里填 Render 域名
+// 后端地址：本地留空走 Vite 代理，部署后通过 VITE_API_BASE 注入
 const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null)
@@ -142,31 +142,32 @@ const streamOnce = async (
   const bubble = target[target.length - 1]
   messageListRef.value?.scrollToBottom()
 
-  const resp = await fetch(`${API_BASE}/api/chat`, {
-    method: 'POST',
-    signal: ctrl.signal,
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      messages: target.map(m => ({
-        role: m.role,
-        content: m.content || null,
-        ...(m.toolCalls ? { tool_calls: m.toolCalls } : {}),
-        ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
-      })),
-      tools: TOOLS,
-    }),
-  })
-
-  if (!resp.ok) throw new Error('网络请求失败')
-
-  const reader = resp.body!.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   const toolCalls: ToolCall[] = []
 
   try {
+    const resp = await fetch(`${API_BASE}/api/chat`, {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messages: target.map(m => ({
+          role: m.role,
+          content: m.content || null,
+          ...(m.toolCalls ? { tool_calls: m.toolCalls } : {}),
+          ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+        })),
+        tools: TOOLS,
+      }),
+    })
+
+    if (!resp.ok) throw new Error('网络请求失败')
+
+    const reader = resp.body!.getReader()
+
     while (true) {
       const { done, value } = await reader.read()
       if (done) break

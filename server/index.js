@@ -7,7 +7,7 @@ const API_URL = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
 const MODEL = 'glm-5.3-flashx'
 
 const server = createServer((req, res) => {
-  // 线上前端在 Vercel、后端在 Render，属于不同域名，必须放行跨域
+  // 前后端分开部署时属于不同域名，必须放行跨域
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
@@ -19,7 +19,7 @@ const server = createServer((req, res) => {
     return
   }
 
-  // 保活探针：UptimeRobot 定时 ping，避免免费实例休眠
+  // 保活探针：可用定时任务 ping，避免免费实例休眠
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
     res.end('ok')
@@ -36,7 +36,20 @@ const server = createServer((req, res) => {
     req.on('end', async () => {
       // 先把字节拼齐再解码一次：逐块 toString 会在多字节汉字被 chunk 边界切开时产生乱码
       const body = Buffer.concat(chunks).toString('utf8')
-      const { messages, tools } = JSON.parse(body || '{}')
+      let messages, tools
+      try {
+        ;({ messages, tools } = JSON.parse(body || '{}'))
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: '请求体不是合法 JSON' }))
+        return
+      }
+
+      if (!Array.isArray(messages)) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'messages 必须是数组' }))
+        return
+      }
 
       // 只保留模型认识的字段：id、status 是前端自己用的，去掉；
       // tool_calls / tool_call_id 是工具调用要用的，必须保留
