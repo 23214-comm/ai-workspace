@@ -257,15 +257,22 @@ const send = async () => {
       bubble.status = 'done'
 
       for (const tc of toolCalls) {
-        let args: Record<string, unknown> = {}
+        let result: string
         try {
-          args = JSON.parse(tc.function.arguments || '{}')
-        } catch { /* 参数不合法就当空对象 */ }
+          const args = JSON.parse(tc.function.arguments || '{}')
+          if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+            throw new Error('参数必须是 JSON 对象')
+          }
+          result = runTool(tc.function.name, args as Record<string, unknown>)
+        } catch (err) {
+          // 解析失败也作为工具结果回给模型，让它自行纠正
+          result = `工具参数解析失败：${(err as Error).message}`
+        }
 
         target.push({
           id: uid(),
           role: 'tool',
-          content: runTool(tc.function.name, args),
+          content: result,
           status: 'done',
           toolCallId: tc.id,
         })
