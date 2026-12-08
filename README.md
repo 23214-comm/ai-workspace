@@ -2,6 +2,10 @@
 
 基于 **Vue 3 + TypeScript** 的大模型流式对话应用，支持 **Function Calling（工具调用）**。前端不直接持有密钥：请求先发给自建的 Node 服务端代理，再由代理转发到大模型接口，响应以 SSE 逐字回传前端渲染。
 
+## 演示
+
+[B 站 · AI 对话工作台演示](https://www.bilibili.com/video/BV19NkZzVEC7/)
+
 ## 技术栈
 
 | 类别     | 选型                                      |
