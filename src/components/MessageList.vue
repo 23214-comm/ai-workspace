@@ -34,7 +34,6 @@ const props = defineProps<{
   messages: Message[]
 }>()
 
-// 把「用户提问 + 后面所有助手/工具消息」归成一整轮，整轮画在同一个气泡里
 interface Block {
   key: string
   user: Message | null
@@ -188,6 +187,7 @@ defineExpose({ autoScroll, scrollToBottom })
 /* 正文字号和代码块统一到 15px，读起来不费眼 */
 .md-body {
   font-size: 15px;
+  overflow-x: auto;
 }
 
 .md-body :deep(p) {
@@ -226,6 +226,30 @@ defineExpose({ autoScroll, scrollToBottom })
   background: none;
   border: none;
   font-size: 1em;
+}
+
+/* 表格：markdown-it 默认会生成 table，但浏览器默认无边框，需要补样式 */
+.md-body :deep(table) {
+  width: 100%;
+  margin: 0 0 8px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.md-body :deep(th),
+.md-body :deep(td) {
+  padding: 6px 8px;
+  border: 1px solid #eeefef;
+  text-align: left;
+}
+
+.md-body :deep(th) {
+  background: #f6f8fa;
+  font-weight: 600;
+}
+
+.md-body :deep(tr:nth-child(even) td) {
+  background: #fafbfc;
 }
 
 .md-body :deep(h1),
@@ -300,6 +324,4 @@ defineExpose({ autoScroll, scrollToBottom })
   word-break: break-word;
   font-size: 15px;
 }
-
-
 </style>
